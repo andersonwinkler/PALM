@@ -248,6 +248,19 @@ while keep_going
     % update extracting vector
     wn = P*(w + mu_opt*g);      % update extracting vector and project if required 
 
+    %-------------
+    % Change from the original to avoid an error in CACIC:
+    % If the gradient is at rounding level (e.g., the last source under
+    % deflationary orthogonalization, where only one direction is left),
+    % its normalized direction is noise and the step can cancel w,
+    % giving wn = 0 and then NaN after normalization. In that case, keep
+    % the current extracting vector and stop (mu_opt = 0 ends the loop).
+    % Anderson Winkler, Nov/2026
+    if ~all(isfinite(wn)) || norm(wn) < eps
+        wn = w; mu_opt = 0;
+    end
+    %-------------
+
     wn = wn/norm(wn);   % normalize 
    
     % extracting vector convergence test

@@ -1,128 +1,189 @@
-function varargout = palm_cacic(varargin)
+function result = palm_cacic(Y,X,Z,W,varargin)
 % Correlation Analysis of Canonical and Independent Components (CACIC).
 %
-%   [...] = palm_cacic(Y,X,Z,W,NpcaY,NpcaX,nP,method,nrm,nK,Sel,Uref,Vref)
+%   result = palm_cacic(Y,X,Z,W)
+%   result = palm_cacic(Y,X,Z,W,'name',value,...)
+%   result = palm_cacic(Y,X,Z,W,opts)
+%   result = palm_cacic(Y,X,Z,W,opts,'name',value,...)
 %
-% Inputs (varargin, positional):
-%   Y, X, Z, W   = input variables / nuisance
-%   NpcaY, NpcaX = Number of PCA components to retain.
+% Y and X are the two sets of variables (N by Ny and N by Nx), of interest,
+% whereas Z and W are their nuisance variables (N by Nz and N by Nw).
+% The other settings are optional, given as name-value pairs, or as fields
+% of a struct (opts), or both (the pairs then override the struct). Names are
+% case-insensitive. In recent MATLAB versions, name=value syntax also works:
+% palm_cacic(Y,X,Z,W,method='stack',numPerm=1000).
+%
+% Options:
+%   method       : 'cca' for CCA, or 'stack' or 'sum' for CCA+ICA
+%                  ('cca+ica', 'ccaica' and 'ica' are the same as
+%                  'stack'). Default: 'cca'
+%   numPCs       : Number of PCA components to retain, for both sides,
+%                  or {numPCsY,numPCsX} to set each side separately.
 %                  Integers >= 1 are the number of PCs.
 %                  Values strictly between 0 and 1 are the fraction
 %                  of variance explained (note that 1 means one PC,
 %                  not 100% of the variance).
-%                  If 0 is supplied, the number is determined
-%                  automatically using the Wachter method.
-%                  If nothing [] is supplied, all are retained.
+%                  0 means the number is determined automatically
+%                  using the Wachter method.
+%                  [] means all (100% of variance) are retained.
 %                  Default: []
-%   nP           = Number of permutations or permutation set.
+%   numPerm      : Number of permutations, or a permutation set.
 %                  A permutation set is a matrix with one permutation
 %                  per column, with N' rows (the number of columns of
 %                  Qz, i.e., N minus the rank of Z; with Theil, the
-%                  number of rows kept by SelY). Only Y is permuted.
-%                  The first column is ignored: the first permutation
-%                  is always the identity.
+%                  number of rows kept by the selection for Y). Only Y
+%                  is permuted. The first column is ignored: the first
+%                  permutation is always the identity.
+%                  This can be produced with palm_quickperms.m.
 %                  Default: 1
-%   method       = Use 'cca' for CCA, or 'stack' or 'sum'
-%                  for CCA+ICA ('cca+ica', 'ccaica' and 'ica' are
-%                  the same as 'stack'). Default: 'cca'
-%   nrm          = Normalize variables Y and X to unit variance
-%                  before doing PCA? Default: false
-%   nK           = FWE-correct the p-vals for the loadings up to
-%                  the nK-th component. If not supplied or 0, does
-%                  not correct (i.e., p-vals for loadings are uncorrected).
-%                  Default: 0
-%   Sel          = Use [] for HJ, or a selection matrix for Theil.
-%                  Use -1 for Theil with automatic selection.
-%                  To use different settings for each side, pass a
-%                  cell array {SelY,SelX}: SelY applies to Y (with Z)
-%                  and SelX to X (with W). A single array, or a cell
-%                  array with one element, applies to both sides.
-%                  Default: []
-%   Uref, Vref   = Optional ICA reference signals, N by nRef each, to be
-%                  given together. They guide the ICA (no effect on the
-%                  components with 'cca', other than their signs). After
-%                  each component is extracted, the reference that guided
-%                  it (if any) is retired, as it has found its pair, and
-%                  the component is regressed out of the references still
-%                  active. A reference also retires if it becomes fully
-%                  explained by the components already found, or if more
-%                  references remain than components left to extract
-%                  (then those most like the component just found).
-%                  Outputs are sorted by canonical correlation,
-%                  not by reference order. NpcaY and NpcaX are raised
-%                  (with a warning) if they would keep fewer components
-%                  than there are references. Default: []
+%   normalize    : Normalize Y and X to unit variance before the PCA?
+%                  Default: false
+%   numLoadFWER  : FWER-correct the p-values of the loadings across
+%                  the first k components: an integer k, or 'auto' to
+%                  correct each component's loadings across it and all
+%                  earlier ones. 0 means no correction (p-values for the
+%                  loadings are uncorrected). Default: 0
+%   selMatrix    : Residualisation method: [] for Huh-Jhun, a selection
+%                  matrix for Theil, or -1 for Theil with automatic
+%                  selection. For each side separately, use {SelY,SelX}
+%                  (Y with Z, X with W). Default: []
+%   Ref          : {Uref,Vref}: reference signals for the components,
+%                  N by nRef each. How they are used depends on refMode.
+%                  In all cases, the sign of each component is set so
+%                  that it correlates positively with the reference it
+%                  matches (U and V jointly). numPCs is raised (with a
+%                  warning) on a side that would keep fewer components
+%                  than there are references. Default: {} (none)
+%   refMode      : How the references are used with the ICA methods:
+%                  'align': the ICA runs unreferenced (RobustICA), and the
+%                  references are used only afterwards to set the signs
+%                  (and the order, with orderByRef) of the components.
+%                  'guide': the references guide the ICA (ICA with reference,
+%                  palm_icaref). After each component is extracted, the
+%                  reference that guided it (if any) is removed, as it has
+%                  found its pair, and the component is regressed out of
+%                  the references still present. A reference is also
+%                  dropped it is fully explained by the components already
+%                  found, or if more references remain than components
+%                  left to extract (then those most like the component
+%                  just found).
+%                  With 'cca' there is no ICA to guide, so the references
+%                  are only used as with 'align' ('guide' gives a warning).
+%                  Default: 'align'
+%   orderByRef   : Return the components in reference order? If true
+%                  (requires Ref), component j is the one that
+%                  matches reference j (U and V jointly, as for the signs),
+%                  for j = 1..nRef; any further components follow by
+%                  canonical correlation. If false, all components are
+%                  sorted by canonical correlation. Inference is
+%                  unaffected: it is done in correlation order, and all
+%                  outputs (p-values included) are reordered together at
+%                  the end; in such case the p-values need not be strictly
+%                  increasing. Use with caution as this is atypical.
+%                  Default (and recommended): false
 %
-% Outputs (varargout, in this order):
-%   pvals        = FWER-corrected pvals using closure.
-%   cc1          = Canonical correlations post ICA (unpermuted).
-%   Aq, Bq, Uq, Vq = Canonical coefficients and variables in the original
-%                  spaces (i.e., N by Ny and N by Nx).
-%   pA, pB       = p-values for the loadings.
-%   Qz, Qw       = Semi-orthogonal residualisation matrices.
-%   extrasY, extrasX = Extra PCA/GLM information (includes Aqp/Bqp).
+% Output: 
+%   result       : A struct with fields:
+%     pvals      : FWER-corrected p-values of the components (closure).
+%     cc         : Canonical correlations (post-ICA for 'cca+ica').
+%     A, B       : Canonical coefficients for the residualised Y and X
+%                  (Ny by K and Nx by K).
+%     U, V       : Canonical variables (N by K each).
+%     pLoadY, pLoadX : p-values of the loadings, for Y and X.
+%     Qz, Qw     : Semi-orthogonal residualisation matrices.
+%     extrasY, extrasX : Extra PCA/GLM information (includes Aqp/Bqp, which
+%                  are the coefficients in the PCA residualised space).
 %
 % _____________________________________
 % Anderson M. Winkler
-% National Institutes of Health
-% Jun/2022
+% Univ. of Texas Rio Grande Valley
+% Jun/2022 (first version)
+% Nov/2026 (this version)
 % http://brainder.org
 
+% - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+% PALM -- Permutation Analysis of Linear Models
+% Copyright (C) 2015 Anderson M. Winkler
+%
+% This program is free software: you can redistribute it and/or modify
+% it under the terms of the GNU General Public License as published by
+% the Free Software Foundation, either version 3 of the License, or
+% any later version.
+%
+% This program is distributed in the hope that it will be useful,
+% but WITHOUT ANY WARRANTY; without even the implied warranty of
+% MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+% GNU General Public License for more details.
+%
+% You should have received a copy of the GNU General Public License
+% along with this program.  If not, see <http://www.gnu.org/licenses/>.
+% - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
 % Parse inputs
-narginchk(4,13);
-Y = varargin{1};
-X = varargin{2};
-Z = varargin{3};
-W = varargin{4};
-opt = {[], [], 1, 'cca', false, 0, [], [], []}; % NpcaY..Vref defaults
-for i = 1:(nargin-4)
-    opt{i} = varargin{i+4};
+narginchk(4,Inf);
+opts        = parseopts(varargin);
+method      = lower(char(opts.method));
+numPerm     = opts.numPerm;
+normalize   = opts.normalize;
+numLoadFWER = opts.numLoadFWER;
+orderByRef  = opts.orderByRef;
+refMode     = opts.refMode;
+[numPCsY,numPCsX] = perside(opts.numPCs,'numPCs');
+[SelY,SelX]       = perside(opts.selMatrix,'selMatrix');
+if isempty(opts.Ref)
+    Uref = []; Vref = [];
+elseif iscell(opts.Ref) && numel(opts.Ref) == 2
+    Uref = opts.Ref{1}; Vref = opts.Ref{2};
+else
+    error('Ref must be a cell array {Uref,Vref}.');
 end
-[NpcaY,NpcaX,nP,method,nrm,nK,Sel,Uref,Vref] = opt{:};
-method = lower(method);
 if ~any(strcmp(method,{'cca','sum','stack','ica','cca+ica','ccaica'}))
     error('Unknown method: ''%s''. Use ''cca'', ''stack'' or ''sum''.',method);
 end
-if iscell(Sel)
-    switch numel(Sel)
-        case 0
-            SelY = []; SelX = [];
-        case 1
-            SelY = Sel{1}; SelX = Sel{1};
-        case 2
-            SelY = Sel{1}; SelX = Sel{2};
-        otherwise
-            error('Sel must be an array, or a cell array with 1 or 2 elements (Y side, X side).');
-    end
-else
-    SelY = Sel; SelX = Sel;
+isbadnumpcs = @(n) ~isempty(n) && (~isscalar(n) || ~isreal(n) || ~isfinite(n) || n < 0 || (n >= 1 && n ~= round(n)));
+if isbadnumpcs(numPCsY) || isbadnumpcs(numPCsX)
+    error('numPCs must be [], 0, a fraction between 0 and 1, or a positive integer (for each side).');
 end
-isbadnpca = @(n) ~isempty(n) && (~isscalar(n) || ~isreal(n) || ~isfinite(n) || n < 0 || (n >= 1 && n ~= round(n)));
-if isbadnpca(NpcaY) || isbadnpca(NpcaX)
-    error('NpcaY and NpcaX must each be [], 0, a fraction between 0 and 1, or a positive integer.');
-end
-if ischar(nK) || isstring(nK)
-    if ~strcmpi(nK,'auto')
-        error('nK must be ''auto'' or a non-negative integer.');
+if ischar(numLoadFWER) || isstring(numLoadFWER)
+    if ~strcmpi(numLoadFWER,'auto')
+        error('numLoadFWER must be ''auto'' or a non-negative integer.');
     end
-    nK = 'auto';
-elseif ~isscalar(nK) || ~isreal(nK) || nK < 0 || nK ~= round(nK)
-    error('nK must be ''auto'' or a non-negative integer.');
+    numLoadFWER = 'auto';
+elseif ~isscalar(numLoadFWER) || ~isreal(numLoadFWER) || numLoadFWER < 0 || numLoadFWER ~= round(numLoadFWER)
+    error('numLoadFWER must be ''auto'' or a non-negative integer.');
 end
 if xor(isempty(Uref),isempty(Vref))
-    error('Uref and Vref must be given together, or both left empty.');
+    error('Ref must have both Uref and Vref, i.e., {Uref,Vref}.');
 end
 if ~isempty(Uref) && (size(Uref,1) ~= size(Y,1) || size(Vref,1) ~= size(X,1) || size(Uref,2) ~= size(Vref,2))
     error('Uref and Vref must be N by nRef, with the same nRef for both.');
 end
+if isempty(orderByRef), orderByRef = false; end
+if ~isscalar(orderByRef) || ~(islogical(orderByRef) || isnumeric(orderByRef))
+    error('orderByRef must be true or false.');
+end
+orderByRef = logical(orderByRef);
+if orderByRef && isempty(Uref)
+    error('orderByRef requires references (Ref).');
+end
+if isempty(refMode), refMode = 'align'; end
+if ~(ischar(refMode) || isstring(refMode)) || ~any(strcmpi(refMode,{'align','guide'}))
+    error('refMode must be ''align'' or ''guide''.');
+end
+refMode = lower(char(refMode));
+if strcmp(refMode,'guide') && strcmp(method,'cca')
+    warning(['refMode ''guide'' has no effect with method ''cca'' (there is no ICA ' ...
+        'to guide); the references only set the signs (and order, with orderByRef).']);
+end
+guide = ~isempty(Uref) && strcmp(refMode,'guide') && ~strcmp(method,'cca');
 isconst = @(R) all(bsxfun(@eq,R,R(1,:)),1);
 if ~isempty(Uref) && (any(isconst(Uref)) || any(isconst(Vref)))
     error('References must not be constant: Uref columns %s, Vref columns %s are.', ...
         mat2str(find(isconst(Uref))),mat2str(find(isconst(Vref))));
 end
 
-% Add RobustICA to the path (for standalone, otherwise already in
-% palm_checkprogs.m)
+% Add RobustICA to the path (for standalone use; otherwise it is
+% already added by palm_checkprogs.m)
 [mpth,~,~] = fileparts(mfilename('fullpath'));
 addpath(fullfile(mpth,'lib','robustica'));
 
@@ -139,11 +200,12 @@ addpath(fullfile(mpth,'lib','robustica'));
 %    W = horzcat(center(W),ones(size(W,1),1));
 %end
 
-% Dimensionality reduction (note can't have more refs than dims in ICA with reference)
+% Dimensionality reduction. Each side keeps at least as many components
+% as there are references so that every reference can have a pair.
 nRef = size(Uref,2);
-[Yqp,LY,extrasY] = pcaside(Y,Z,NpcaY,nrm,SelY,nRef,'Y','NpcaY'); % Qz'*Y*pinv(extrasY.glm_std_res) = Yqp*LY'
+[Yqp,LY,extrasY] = pcaside(Y,Z,numPCsY,normalize,SelY,nRef,'Y','numPCs for Y'); % Qz'*Y*pinv(extrasY.glm_std_res) = Yqp*LY'
 Qz = extrasY.semi_ortho;
-[Xqp,LX,extrasX] = pcaside(X,W,NpcaX,nrm,SelX,nRef,'X','NpcaX'); % Qw'*X*pinv(extrasX.glm_std_res) = Xqp*LX'
+[Xqp,LX,extrasX] = pcaside(X,W,numPCsX,normalize,SelX,nRef,'X','numPCs for X'); % Qw'*X*pinv(extrasX.glm_std_res) = Xqp*LX'
 Qw = extrasX.semi_ortho;
 
 % These Nnew are same as N' = N-rank(Z) if Z is full rank,
@@ -151,12 +213,12 @@ Qw = extrasX.semi_ortho;
 NnewY  = size(Qz,2);
 NnewX  = size(Qw,2);
 
-% If nP is a matrix, use it as set of permutation indices
-if numel(nP) > 1
-    Pset = nP;
-    nP = size(Pset,2);
+% If numPerm is a matrix, use it as set of permutation indices
+if numel(numPerm) > 1
+    Pset    = numPerm;
+    numPerm = size(Pset,2);
 else
-    Pset = [];
+    Pset    = [];
 end
 if ~isempty(Pset)
     if size(Pset,1) ~= NnewY
@@ -170,11 +232,11 @@ end
 
 % Number of CCs. Permuting rows doesn't change rank, so this is the
 % same for every permutation. References don't limit K: they only
-% guide the ICA, and outputs are sorted by strength of correlation.
+% guide the ICA or align its results, and do not discard components.
 K = min(rank(Qz*Yqp),rank(Qw*Xqp));
-if ~ischar(nK) && nK > K
-    warning('nK = %d is larger than the number of canonical components (%d); using %d.',nK,K,K);
-    nK = K;
+if ~ischar(numLoadFWER) && numLoadFWER > K
+    warning('numLoadFWER = %d is larger than the number of canonical components (%d); using %d.',numLoadFWER,K,K);
+    numLoadFWER = K;
 end
 if nRef > K
     error(['%d references were given, but the data support only %d canonical ' ...
@@ -188,8 +250,8 @@ QwQwX = Qw*(Qw'*X);
 
 % For each permutation
 tic
-for p = 1:nP
-    fprintf('Permutation %d/%d: ',p,nP);
+for p = 1:numPerm
+    fprintf('Permutation %d/%d: ',p,numPerm);
     if p == 1
         % First permutation is no permutation
         idxY = (1:NnewY);
@@ -218,7 +280,7 @@ for p = 1:nP
     % that these draws don't change which permutations come next
     % (the same seed then gives the same permutations with any method).
     rngstate = rng;
-    [ccs,Aqps,Bqps,Us,Vs] = intraperm(Qz*Yqp(idxY,:),Qw*Xqp(idxX,:),NnewY,NnewX,method,K,Uref,Vref);
+    [ccs,Aqps,Bqps,Us,Vs] = intraperm(Qz*Yqp(idxY,:),Qw*Xqp(idxX,:),NnewY,NnewX,method,K,Uref,Vref,guide);
     rng(rngstate);
     Ts = wilks(ccs); % test statistic
 
@@ -228,12 +290,14 @@ for p = 1:nP
 
     % Keep the results of the 1st permutation
     if p == 1
-        cc1    = ccs;
+        cc     = ccs;
         T1     = Ts;
         extrasY.Aqp = Aqps;
         extrasX.Bqp = Bqps;
         Lload1 = Lload;
         Rload1 = Rload;
+        U1     = Us;
+        V1     = Vs;
         pvals  = zeros(size(ccs));
         Lcnt   = zeros(size(Lload));
         Rcnt   = zeros(size(Rload));
@@ -243,14 +307,14 @@ for p = 1:nP
     pvals = pvals + (T1 <= Ts);
 
     % Increment counters for the p-values of the loadings
-    if strcmpi(nK,'auto')
+    if strcmpi(numLoadFWER,'auto')
         for k = 1:numel(ccs)
             idx = 1:k;
             Lcnt(:,k) = Lcnt(:,k) + (max(max(Lload(:,idx),[],1),[],2) >= Lload1(:,k));
             Rcnt(:,k) = Rcnt(:,k) + (max(max(Rload(:,idx),[],1),[],2) >= Rload1(:,k));
         end
-    elseif nK
-        idx = 1:nK;
+    elseif numLoadFWER
+        idx = 1:numLoadFWER;
         Lcnt = Lcnt + (max(max(Lload(:,idx),[],1),[],2) >= Lload1);
         Rcnt = Rcnt + (max(max(Rload(:,idx),[],1),[],2) >= Rload1);
     else
@@ -258,17 +322,17 @@ for p = 1:nP
         Rcnt = Rcnt + (Rload >= Rload1);
     end
 end
-if nP > 1
-    fprintf('Time per permutation: %g\n', toc/nP);
+if numPerm > 1
+    fprintf('Time per permutation: %g\n', toc/numPerm);
 end
 
 % Compute the p-values
-pvals = cummax(pvals/nP,2);
-pA    = Lcnt/nP;
-pB    = Rcnt/nP;
-if ~ischar(nK) && nK
-    pA(:,nK+1:end) = NaN;
-    pB(:,nK+1:end) = NaN;
+pvals = cummax(pvals/numPerm,2);
+pLoadY = Lcnt/numPerm;
+pLoadX = Rcnt/numPerm;
+if ~ischar(numLoadFWER) && numLoadFWER
+    pLoadY(:,numLoadFWER+1:end) = NaN;
+    pLoadX(:,numLoadFWER+1:end) = NaN;
 end
 
 % Canonical variables from residualised data after PCA:
@@ -276,38 +340,127 @@ end
 %Vqp = Qw*Xqp*Bqp;
 
 % Canonical coefficients/variables that refer to residualised data before PCA:
-Aq = pinv(LY')*extrasY.Aqp;
-Bq = pinv(LX')*extrasX.Bqp;
-Uq = bsxfun(@rdivide,QzQzY,extrasY.glm_std_res)*Aq;
-Vq = bsxfun(@rdivide,QwQwX,extrasX.glm_std_res)*Bq;
+A = pinv(LY')*extrasY.Aqp;
+B = pinv(LX')*extrasX.Bqp;
+U = bsxfun(@rdivide,QzQzY,extrasY.glm_std_res)*A;
+V = bsxfun(@rdivide,QwQwX,extrasX.glm_std_res)*B;
+
+% Reorder the components to follow the references, if requested,
+% using the same matching as the sign alignment (in intraperm)
+if orderByRef
+    ord = refmatch(Uref,Vref,U1,V1);       % component matched to each reference
+    ord = [ord setdiff(1:K,ord,'stable')]; % the rest, by correlation
+    pvals  = pvals(:,ord);
+    cc     = cc(:,ord);
+    A      = A(:,ord);
+    B      = B(:,ord);
+    U      = U(:,ord);
+    V      = V(:,ord);
+    pLoadY = pLoadY(:,ord);
+    pLoadX = pLoadX(:,ord);
+    extrasY.Aqp = extrasY.Aqp(:,ord);
+    extrasX.Bqp = extrasX.Bqp(:,ord);
+end
 
 % Pack outputs
-out = {pvals,cc1,Aq,Bq,Uq,Vq,pA,pB,Qz,Qw,extrasY,extrasX};
-varargout = out(1:nargout);
+result.pvals  = pvals;
+result.cc     = cc;
+result.A      = A;
+result.B      = B;
+result.U      = U;
+result.V      = V;
+result.pLoadY = pLoadY;
+result.pLoadX = pLoadX;
+result.Qz     = Qz;
+result.Qw     = Qw;
+result.extrasY  = extrasY;
+result.extrasX  = extrasX;
 end
 
 % =================================================================
-function [Yqp,LY,extras] = pcaside(Y,Z,Npca,nrm,Sel,nRef,side,argname)
+function opts = parseopts(args)
+% Options from name-value pairs and/or a struct (pairs override the
+% struct). Names are case-insensitive. Unset options get the defaults.
+opts.method       = 'cca';
+opts.numPCs       = [];
+opts.numPerm      = 1;
+opts.normalize    = false;
+opts.numLoadFWER  = 0;
+opts.selMatrix    = [];
+opts.Ref          = {};
+opts.refMode      = 'align';
+opts.orderByRef   = false;
+names = fieldnames(opts);
+if ~isempty(args) && isstruct(args{1})
+    given = args{1};
+    args  = args(2:end);
+    gnames = fieldnames(given);
+    for i = 1:numel(gnames)
+        opts.(optname(gnames{i},names)) = given.(gnames{i});
+    end
+end
+if mod(numel(args),2)
+    error('Options must come in name-value pairs (or as a struct, before any pairs).');
+end
+for i = 1:2:numel(args)
+    if ~(ischar(args{i}) || (isstring(args{i}) && isscalar(args{i})))
+        error('Option names must be text; argument %d is not.',i+4);
+    end
+    opts.(optname(char(args{i}),names)) = args{i+1};
+end
+end
+
+% =================================================================
+function name = optname(name,names)
+% Match an option name, case-insensitively, against the valid ones.
+idx = find(strcmpi(name,names));
+if isempty(idx)
+    error('Unknown option ''%s''. Valid options are: %s.',name,strjoin(names',', '));
+end
+name = names{idx};
+end
+
+% =================================================================
+function [forY,forX] = perside(val,name)
+% An option that can be set for both sides at once, or as {forY,forX}.
+if iscell(val)
+    switch numel(val)
+        case 0
+            forY = []; forX = [];
+        case 1
+            forY = val{1}; forX = val{1};
+        case 2
+            forY = val{1}; forX = val{2};
+        otherwise
+            error('%s must be a value, or a cell array with 1 or 2 elements {forY,forX}.',name);
+    end
+else
+    forY = val; forX = val;
+end
+end
+
+% =================================================================
+function [Yqp,LY,extras] = pcaside(Y,Z,numPCs,normalize,Sel,nRef,side,argname)
 % Residualise one side against its nuisance and reduce it with PCA,
-% keeping the number of components requested by Npca ([] for all,
+% keeping the number of components requested by numPCs ([] for all,
 % 0 for Wachter, a fraction for variance explained, or an integer),
 % but never fewer than nRef, the number of references.
-if Npca == 0
-    [Yqp,LY,~,extras] = palm_pca(Y,0,Z,nrm,Sel);
+if numPCs == 0
+    [Yqp,LY,~,extras] = palm_pca(Y,0,Z,normalize,Sel);
     nComp = size(Yqp,2);
     if nComp >= nRef
         return
     end
     % Too few: redo with all components, so more can be kept below
-    [Yqp,LY,~,extras] = palm_pca(Y,rank(Y),Z,nrm,Sel);
+    [Yqp,LY,~,extras] = palm_pca(Y,rank(Y),Z,normalize,Sel);
 else
-    [Yqp,LY,~,extras] = palm_pca(Y,rank(Y),Z,nrm,Sel);
-    if isempty(Npca)
+    [Yqp,LY,~,extras] = palm_pca(Y,rank(Y),Z,normalize,Sel);
+    if isempty(numPCs)
         nComp = size(Yqp,2);
-    elseif Npca >= 1
-        nComp = min(Npca,size(Yqp,2)); % residualisation may leave fewer than rank(Y)
+    elseif numPCs >= 1
+        nComp = min(numPCs,size(Yqp,2)); % residualisation may leave fewer than rank(Y)
     else % fraction of variance explained
-        nComp = find(cumsum(extras.variance_explained') >= Npca,1);
+        nComp = find(cumsum(extras.variance_explained') >= numPCs,1);
     end
 end
 if nComp < nRef
@@ -325,8 +478,7 @@ end
 
 % =================================================================
 function [cc,A,B,U,V] = cca(Y,X,dfY,dfX)
-% The usual CCA, more concise than palm_cca.m without arg checking
-% and without test statistics
+% The usual CCA.
 [Qy,Ry,Ty] = qr(Y,0);
 [Qx,Rx,Tx] = qr(X,0);
 K  = min(rank(Y),rank(X));
@@ -384,7 +536,7 @@ refidx = srcref(idxU);
 end
 
 % =================================================================
-function [cc,A,B,U,V] = intraperm(Y,X,dfY,dfX,method,K,Uref,Vref)
+function [cc,A,B,U,V] = intraperm(Y,X,dfY,dfX,method,K,Uref,Vref,guide)
 % This is the main function, that calls ccaica, cumulatively do the
 % products for the coefficients such that they can be applied to the
 % original data to produce canonical post-ICA variables, diagonalises
@@ -393,8 +545,9 @@ function [cc,A,B,U,V] = intraperm(Y,X,dfY,dfX,method,K,Uref,Vref)
 % correlations are positive.
 Yk = Y;
 Xk = X;
-% References guide ICA; with CCA they are only align signs
-useref = ~isempty(Uref) && ~strcmp(method,'cca');
+% References guide the ICA only if guide is true (refMode 'guide', with an
+% ICA method); otherwise they are only used at the end, to align signs
+useref = guide;
 if useref
     % Project the reference to the space spanned by the data such that the
     % effective reference contains only variance already in the data
@@ -422,8 +575,8 @@ for k = 1:K
     vk   = Xk*Bk(:,1);
     Urem = [Urem uk]; %#ok<AGROW>
     Vrem = [Vrem vk]; %#ok<AGROW>
-    A = [Ak null(Ak')];
-    B = [Bk null(Bk')];
+    A    = [Ak null(Ak')];
+    B    = [Bk null(Bk')];
     if k == 1
         Aks = A;
         Bks = B;
@@ -434,14 +587,14 @@ for k = 1:K
     Yk = Yk*A(:,2:end);
     Xk = Xk*B(:,2:end);
     if useref && ~isempty(active)
-        % Retire the reference whose pair was found
+        % Remove the reference whose pair was found
         retire = [];
         if refk > 0
             retire = refk;
         end
         % palm_icaref can't constrain more sources than remain. If more
-        % references are active than pairs left (because unreferenced
-        % pairs were kept earlier), also retire those that the kept
+        % references remain than pairs left (because unreferenced
+        % pairs were kept earlier), also remove those that the kept
         % pair resembles most.
         nleft  = min(size(Yk,2),size(Xk,2));
         nextra = numel(active) - numel(retire) - nleft;
@@ -454,11 +607,11 @@ for k = 1:K
         end
         active(retire) = [];
         % Regress what has been extracted so far out of the references
-        % that are still active
+        % that are still present
         Urefk = Urefeff(:,active) - Urem*(Urem\Urefeff(:,active));
         Vrefk = Vrefeff(:,active) - Vrem*(Vrem\Vrefeff(:,active));
         % A reference that is now (numerically) explained by the
-        % pairs already found has found its pair too: retire it
+        % pairs already found has found its pair too: remove it
         done = sum(Urefk.^2,1) <= 1e-12*sum(Urefeff(:,active).^2,1) | ...
                sum(Vrefk.^2,1) <= 1e-12*sum(Vrefeff(:,active).^2,1);
         active(done)   = [];
@@ -481,24 +634,36 @@ B = Bks(:,idxV(1:K));
 U = Uks(:,idxU(1:K))*signflip(1:K,1:K);
 V = Vks(:,idxV(1:K));
 if ~isempty(Uref)
-    % Align signs with the original references: match each component
-    % to its best reference
-    jcorr = abs(bcorr(Uref,U)) + abs(bcorr(Vref,V));
-    jcorr(~isfinite(jcorr)) = 0; % e.g., constant references
-    [~,idxR,idxC] = todiag(jcorr);
-    s = ones(1,K);
-    for n = 1:min(size(Uref,2),K)
-        r = idxR(n);
-        c = idxC(n);
-        s(c) = sign(bcorr(Uref(:,r),U(:,c)) + bcorr(Vref(:,r),V(:,c)));
-    end
-    s(s == 0 | ~isfinite(s)) = 1;
+    % Align signs with the original references
+    [~,s] = refmatch(Uref,Vref,U,V);
     S = diag(s);
     A = A*S;
     B = B*S;
     U = U*S;
     V = V*S;
 end
+end
+
+% =================================================================
+function [ord,s] = refmatch(Uref,Vref,U,V)
+% Match components (columns of U and V) to references (columns of
+% Uref and Vref), one to one, greedily on |corr(Uref,U) + corr(Vref,V)|.
+% The sum is signed, so U and V must agree on the sign of a match.
+% Returns ord, where ord(j) is the component matched to reference j,
+% and s, with the sign that makes each matched component correlate
+% positively with its reference (1 for components left unmatched).
+% The first n = min(nRef,K) pairs returned by todiag, (idxR(i),idxC(i)),
+% are the matches, so ord and s are read from them; the signs come
+% from C itself, since todiag only sees the absolute values.
+C = bcorr(Uref,U) + bcorr(Vref,V);
+C(~isfinite(C)) = 0; % e.g., constant references
+[~,idxR,idxC] = todiag(C); % todiag matches on absolute values
+n   = min(size(C));
+ord = zeros(1,size(C,1));
+ord(idxR(1:n)) = idxC(1:n);
+s   = ones(1,size(C,2));
+s(idxC(1:n)) = sign(C(sub2ind(size(C),idxR(1:n),idxC(1:n))));
+s(s == 0) = 1;
 end
 
 % =================================================================
@@ -544,14 +709,6 @@ X = bsxfun(@rdivide,X,std(X,1));
 Y = bsxfun(@rdivide,Y,std(Y,1));
 C = (X'*Y)/size(X,1);
 end
-
-% % =================================================================
-% function X = center(X)
-% % Mean center a matrix and remove constant columns.
-% icte = sum(diff(X,1,1).^2,1) == 0;
-% X = bsxfun(@minus,X,mean(X,1));
-% X(:,icte) = [];
-% end
 
 % =================================================================
 function lW = wilks(cc)
@@ -622,4 +779,12 @@ end
 % B = B(:,idxV);
 % U = U(:,idxU)*signflip;
 % V = V(:,idxV);
+% end
+% 
+% % =================================================================
+% function X = center(X)
+% % Mean center a matrix and remove constant columns.
+% icte = sum(diff(X,1,1).^2,1) == 0;
+% X = bsxfun(@minus,X,mean(X,1));
+% X(:,icte) = [];
 % end
