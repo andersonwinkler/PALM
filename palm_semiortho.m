@@ -1,18 +1,30 @@
-function Q = palm_semiortho(Z,Sel)
+function [Q,Sel] = palm_semiortho(Z,Sel)
 % Compute a semi-orthogonal matrix according to
 % the Huh-Jhun or Theil methods.
 % 
-% Q = palm_semiortho(Z,Sel)
-% 
-% Z   : Matrix of nuisance variables
-% Sel : Selection matrix
-% Q   : Semi-orthogonal matrix
-% 
+% [Q,Sel] = palm_semiortho(Z,Sel)
+%
+% Inputs:
+% Z   : Matrix of nuisance variables.
+% Sel : Selection matrix:
+%       Use [] for Huh-Jhun;
+%       Use a vector of indices, a logical vector, or an N by N'
+%       selection matrix for Theil;
+%       Use -1 to automatically generate a selection matrix for Theil.
+%
+% Outputs:
+% Q   : Semi-orthogonal matrix.
+% Sel : The selection used. For Huh-Jhun, []. For Theil with a
+%       vector or -1 as input, a column vector of indices of the
+%       rows (subjects) kept; -1 returns the selection computed
+%       internally. For Theil with an N by N' matrix as input,
+%       the same matrix.
+%
 % _______________________________________
 % Anderson M. Winkler & Thomas E. Nichols
 % NIH/NIMH & Univ. of Oxford
 % Mar/2020 (first version)
-% Apr/2026 (this version)
+% Dec/2026 (this version)
 % http://brainder.org
 
 % - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -82,10 +94,11 @@ else
                     break
                 end
             end
-            Sel = setdiff((1:N),unSel);
+            Sel = setdiff((1:N),unSel0);
         end
-        S = eye(N);
-        S = S(:,Sel);
+        Sel = Sel(:);
+        S   = eye(N);
+        S   = S(:,Sel);
     else
         % Sel is a matrix proper
         S = Sel;
