@@ -83,6 +83,20 @@ function result = palm_cacic(Y,X,Z,W,varargin)
 %                  Default (and recommended): false
 %   quiet        : Suppress the progress messages? Warnings and errors
 %                  are still shown. Default: false
+%   semiOrtho    : Precomputed semi-orthogonal matrix for the
+%                  residualisation, Qz (N by N'), as from
+%                  palm_semiortho(Z,selMatrix), or {Qz,Qw} to give one
+%                  for each side (Y with Z, X with W). A single matrix
+%                  is used for both sides, so it requires W to be the
+%                  same as Z. Computing these matrices forms N by N
+%                  matrices, which is slow for large N; giving them
+%                  saves that time when palm_cacic is called many times
+%                  with the same nuisance variables (e.g., in a
+%                  permutation or cross-validation loop). The results
+%                  are the same as when they are computed internally.
+%                  With Theil, they must have been computed with the
+%                  same selection (selMatrix is then not used again).
+%                  Default: {} (computed internally)
 %
 % Output: 
 %   result       : A struct with fields:
@@ -141,6 +155,9 @@ if ~isscalar(quiet) || ~(islogical(quiet) || isnumeric(quiet))
     error('quiet must be true or false.');
 end
 quiet = logical(quiet);
+[QY,QX] = perside(opts.semiOrtho,'semiOrtho');
+checksemiortho(QY,Z,'Y','Z');
+checksemiortho(QX,W,'X','W');
 refMode     = opts.refMode;
 [numPCsY,numPCsX] = perside(opts.numPCs,'numPCs');
 [SelY,SelX]       = perside(opts.selMatrix,'selMatrix');
@@ -219,18 +236,16 @@ end
 
 % Dimensionality reduction. Each side keeps at least as many components
 % as there are references so that every reference can have a pair.
-% The semi-orthogonal matrix for Y (Qz) is computed in palm_pca. Computing
-% it forms N by N matrices, which is slow for large N. If W is the same as
-% Z, with the same selection, then Qw is the same as Qz, so it is reused
-% rather than computed again.
+% The semi-orthogonal matrix for Y (Qz) is computed in palm_pca, unless
+% it was given (semiOrtho). Computing it forms N by N matrices, which is
+% slow for large N. If W is the same as Z, with the same selection, then
+% Qw is the same as Qz, so it is reused rather than computed again.
 nRef = size(Uref,2);
-[Yqp,LY,extrasY] = pcaside(Y,Z,numPCsY,normalize,SelY,nRef,'Y','numPCs for Y',[]); % Qz'*Y*pinv(extrasY.glm_std_res) = Yqp*LY'
+[Yqp,LY,extrasY] = pcaside(Y,Z,numPCsY,normalize,SelY,nRef,'Y','numPCs for Y',QY); % Qz'*Y*pinv(extrasY.glm_std_res) = Yqp*LY'
 Qz = extrasY.semi_ortho;
-if isequal(W,Z) && isequal(SelX,SelY)
+if isempty(QX) && isequal(W,Z) && isequal(SelX,SelY)
     QX = Qz; % reuse: same nuisance and selection on both sides
-else
-    QX = []; % compute it in palm_pca
-end
+end          % otherwise as given, or [] to compute it in palm_pca
 [Xqp,LX,extrasX] = pcaside(X,W,numPCsX,normalize,SelX,nRef,'X','numPCs for X',QX); % Qw'*X*pinv(extrasX.glm_std_res) = Xqp*LX'
 Qw = extrasX.semi_ortho;
 
@@ -469,6 +484,7 @@ opts.Ref          = {};
 opts.refMode      = 'align';
 opts.orderByRef   = false;
 opts.quiet        = false;
+opts.semiOrtho    = {};
 names = fieldnames(opts);
 if ~isempty(args) && isstruct(args{1})
     given = args{1};
@@ -497,6 +513,24 @@ if isempty(idx)
     error('Unknown option ''%s''. Valid options are: %s.',name,strjoin(names',', '));
 end
 name = names{idx};
+end
+
+% =================================================================
+function checksemiortho(Q,Z,side,zname)
+% Check that a given semi-orthogonal matrix matches the nuisance
+% variables: N rows, N - rank(Z) columns, and orthogonal to Z.
+if isempty(Q) || isempty(Z)
+    return
+end
+N = size(Z,1);
+if size(Q,1) ~= N || size(Q,2) ~= N - rank(Z)
+    error(['semiOrtho for %s must be N by N'' (%d by %d, with N'' = N - rank(%s)), ' ...
+        'but it is %d by %d.'],side,N,N-rank(Z),zname,size(Q,1),size(Q,2));
+end
+if norm(Q'*Z,'fro') > 1e-8*max(norm(Z,'fro'),1)
+    error(['semiOrtho for %s is not orthogonal to %s: it was computed for ' ...
+        'other nuisance variables.'],side,zname);
+end
 end
 
 % =================================================================
