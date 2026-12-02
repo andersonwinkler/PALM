@@ -2,7 +2,7 @@ function [scores,coeffs,evals,extras] = palm_pca(varargin)
 % Return the first p eigenvectors and eigenvalues.
 %
 % Usage:
-% [scores,coeffs,evals,extras] = palm_pca(X,p,Z,nrm)
+% [scores,coeffs,evals,extras] = palm_pca(X,p,Z,nrm,Sel,Q)
 %
 % Inputs:
 % X     : 2D array
@@ -15,6 +15,11 @@ function [scores,coeffs,evals,extras] = palm_pca(varargin)
 % nrm   : Boolean indicating whether variance of the
 %         residualized data should be scaled to unit variance.
 % Sel   : Selection matrix
+% Q     : (Optional) Semi-orthogonal matrix to use for the
+%         residualisation against Z, e.g., one already computed
+%         for the same Z and Sel, which avoids computing it again
+%         (slow for large N). Use [] (default) to compute it with
+%         palm_semiortho (Huh-Jhun, or Theil if Sel is given).
 % 
 % Outputs:
 % scores : Principal components.
@@ -56,7 +61,8 @@ p   = 0;
 Z   = 1;
 nrm = false;
 Sel = [];
-if nargin < 1 || nargin > 5
+Q   = [];
+if nargin < 1 || nargin > 6
     error('Incorrect number of arguments');
 end
 if nargin >= 1
@@ -71,8 +77,11 @@ end
 if nargin >= 4
     nrm = varargin{4};
 end
-if nargin == 5
+if nargin >= 5
     Sel = varargin{5};
+end
+if nargin == 6
+    Q = varargin{6};
 end
 [nR,nC] = size(X);
 if p > max(nR,nC)
@@ -87,7 +96,9 @@ if isempty(Z)
     Q = eye(nR);
     b = [];
 else
-    Q = palm_semiortho(Z,Sel);
+    if isempty(Q)
+        Q = palm_semiortho(Z,Sel);
+    end
     b = Z\X;
 end
 X = Q'*X;

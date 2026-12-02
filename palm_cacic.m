@@ -81,6 +81,8 @@ function result = palm_cacic(Y,X,Z,W,varargin)
 %                  the end; in such case the p-values need not be strictly
 %                  increasing. Use with caution as this is atypical.
 %                  Default (and recommended): false
+%   quiet        : Suppress the progress messages? Warnings and errors
+%                  are still shown. Default: false
 %
 % Output: 
 %   result       : A struct with fields:
@@ -89,6 +91,13 @@ function result = palm_cacic(Y,X,Z,W,varargin)
 %     A, B       : Canonical coefficients for the residualised Y and X
 %                  (Ny by K and Nx by K).
 %     U, V       : Canonical variables (N by K each).
+%     Arot, Brot : Full rotations for the residualised Y and X (Ny by Ny'
+%                  and Nx by Nx', where Ny' and Nx' are the numbers of
+%                  PCA components kept): their first K columns are A and B,
+%                  and the remaining ones span the rest of the space.
+%                  Applied to the data, column k:end gives the data with
+%                  the canonical variables 1..k-1 removed, as used in the
+%                  sequential test.
 %     pLoadY, pLoadX : p-values of the loadings, for Y and X.
 %     Qz, Qw     : Semi-orthogonal residualisation matrices.
 %     extrasY, extrasX : Extra PCA/GLM information (includes Aqp/Bqp, which
@@ -127,6 +136,11 @@ numPerm     = opts.numPerm;
 normalize   = opts.normalize;
 numLoadFWER = opts.numLoadFWER;
 orderByRef  = opts.orderByRef;
+quiet       = opts.quiet;
+if ~isscalar(quiet) || ~(islogical(quiet) || isnumeric(quiet))
+    error('quiet must be true or false.');
+end
+quiet = logical(quiet);
 refMode     = opts.refMode;
 [numPCsY,numPCsX] = perside(opts.numPCs,'numPCs');
 [SelY,SelX]       = perside(opts.selMatrix,'selMatrix');
@@ -183,9 +197,12 @@ if ~isempty(Uref) && (any(isconst(Uref)) || any(isconst(Vref)))
 end
 
 % Add RobustICA to the path (for standalone use; otherwise it is
-% already added by palm_checkprogs.m)
-[mpth,~,~] = fileparts(mfilename('fullpath'));
-addpath(fullfile(mpth,'lib','robustica'));
+% already added by palm_checkprogs.m). Only if not there yet, as
+% addpath is slow, and this function may be called many times.
+if exist('robustica','file') ~= 2
+    [mpth,~,~] = fileparts(mfilename('fullpath'));
+    addpath(fullfile(mpth,'lib','robustica'));
+end
 
 % Mean-center nuisance variables, remove (eventual) intercept,
 % then add one.
@@ -202,10 +219,19 @@ addpath(fullfile(mpth,'lib','robustica'));
 
 % Dimensionality reduction. Each side keeps at least as many components
 % as there are references so that every reference can have a pair.
+% The semi-orthogonal matrix for Y (Qz) is computed in palm_pca. Computing
+% it forms N by N matrices, which is slow for large N. If W is the same as
+% Z, with the same selection, then Qw is the same as Qz, so it is reused
+% rather than computed again.
 nRef = size(Uref,2);
-[Yqp,LY,extrasY] = pcaside(Y,Z,numPCsY,normalize,SelY,nRef,'Y','numPCs for Y'); % Qz'*Y*pinv(extrasY.glm_std_res) = Yqp*LY'
+[Yqp,LY,extrasY] = pcaside(Y,Z,numPCsY,normalize,SelY,nRef,'Y','numPCs for Y',[]); % Qz'*Y*pinv(extrasY.glm_std_res) = Yqp*LY'
 Qz = extrasY.semi_ortho;
-[Xqp,LX,extrasX] = pcaside(X,W,numPCsX,normalize,SelX,nRef,'X','numPCs for X'); % Qw'*X*pinv(extrasX.glm_std_res) = Xqp*LX'
+if isequal(W,Z) && isequal(SelX,SelY)
+    QX = Qz; % reuse: same nuisance and selection on both sides
+else
+    QX = []; % compute it in palm_pca
+end
+[Xqp,LX,extrasX] = pcaside(X,W,numPCsX,normalize,SelX,nRef,'X','numPCs for X',QX); % Qw'*X*pinv(extrasX.glm_std_res) = Xqp*LX'
 Qw = extrasX.semi_ortho;
 
 % These Nnew are same as N' = N-rank(Z) if Z is full rank,
@@ -248,10 +274,33 @@ end
 QzQzY = Qz*(Qz'*Y);
 QwQwX = Qw*(Qw'*X);
 
+% Initial decomposition, on the unpermuted data. Besides the canonical
+% (post-ICA) coefficients, keep the full rotations that take the data to
+% the canonical axes (all directions, not only the K components), in the
+% same order as the components (descending correlation).
+% The ICA draws random numbers; restore the state afterwards so
+% that these draws don't change which permutations come next.
+if ~quiet
+    fprintf('Initial decomposition\n');
+end
+rngstate = rng;
+[cc,extrasY.Aqp,extrasX.Bqp,U1,V1,Arot,Brot] = intraperm(Qz*Yqp,Qw*Xqp,NnewY,NnewX,method,K,Uref,Vref,guide);
+rng(rngstate);
+QzYrot = Qz*(Yqp*Arot); % column k (k <= K) is the k-th canonical variable
+QwXrot = Qw*(Xqp*Brot);
+
+% With references guiding the ICA, the test of the k-th component uses
+% only the references not matched to the components before it
+if guide
+    refcomp = refmatch(Uref,Vref,U1,V1); % component matched to each reference
+end
+
 % For each permutation
 tic
 for p = 1:numPerm
-    fprintf('Permutation %d/%d: ',p,numPerm);
+    if ~quiet
+        fprintf('Permutation %d/%d: ',p,numPerm);
+    end
     if p == 1
         % First permutation is no permutation
         idxY = (1:NnewY);
@@ -269,36 +318,59 @@ for p = 1:numPerm
         end
     end
 
-    % This is the "sequential" way
-    % For each canonical component, do the CCA from k onwards
-    % This will not affect the first permutation, but will effectively
-    % remove from later k the earlier ones. Since these later ones will
-    % only be tested if the earlier ones were significant (step-down)
-    % this means the earlier ones will act as nuisance, and will not be
-    % permuted together.
-    % The ICA draws random numbers; restore the state afterwards so
-    % that these draws don't change which permutations come next
-    % (the same seed then gives the same permutations with any method).
-    rngstate = rng;
-    [ccs,Aqps,Bqps,Us,Vs] = intraperm(Qz*Yqp(idxY,:),Qw*Xqp(idxX,:),NnewY,NnewX,method,K,Uref,Vref,guide);
-    rng(rngstate);
-    Ts = wilks(ccs); % test statistic
+    % This is the "sequential" way, as in Winkler et al. (2020)
+    % For the k-th component, the observed canonical variables 1..k-1
+    % are removed (only the columns k:end of the rotated data are kept)
+    % before permuting, then the CCA/CACIC is done on what remains. The
+    % earlier components thus act as nuisance and are not permuted
+    % together with the rest; they are only tested anyway if they were
+    % significant (step-down). The statistic is Wilks' lambda over all
+    % the components of this reduced problem. For the loadings, the
+    % coefficients of the first pair of the reduced problem are applied
+    % to the unpermuted data, as in permloads.m (PermCCA).
+    QzYrotP = Qz*(Yqp(idxY,:)*Arot);
+    QwXrotP = Qw*(Xqp(idxX,:)*Brot);
+    Ts    = zeros(1,K);
+    Uperm = zeros(size(QzYrot,1),K);
+    Vperm = zeros(size(QwXrot,1),K);
+    for k = 1:K
+        if ~quiet
+            fprintf('%d ',k);
+        end
+        if strcmp(method,'cca')
+            [ccs,Aps,Bps] = cca(QzYrotP(:,k:end),QwXrotP(:,k:end),NnewY,NnewX);
+        else
+            if guide
+                Urefk = Uref(:,refcomp >= k);
+                Vrefk = Vref(:,refcomp >= k);
+            else
+                Urefk = [];
+                Vrefk = [];
+            end
+            % Restore the RNG state after the ICA (see above)
+            rngstate = rng;
+            [ccs,Aps,Bps] = intraperm(QzYrotP(:,k:end),QwXrotP(:,k:end),NnewY,NnewX,method,K-k+1,Urefk,Vrefk,~isempty(Urefk));
+            rng(rngstate);
+        end
+        Tk    = wilks(ccs); % test statistic
+        Ts(k) = Tk(1);
+        Uperm(:,k) = QzYrot(:,k:end)*Aps(:,1);
+        Vperm(:,k) = QwXrot(:,k:end)*Bps(:,1);
+    end
+    if ~quiet
+        fprintf('\n');
+    end
 
     % Loadings
-    Lload = abs(bcorr(QzQzY,Us));
-    Rload = abs(bcorr(QwQwX,Vs));
+    Lload = abs(bcorr(QzQzY,Uperm));
+    Rload = abs(bcorr(QwQwX,Vperm));
 
     % Keep the results of the 1st permutation
     if p == 1
-        cc     = ccs;
         T1     = Ts;
-        extrasY.Aqp = Aqps;
-        extrasX.Bqp = Bqps;
         Lload1 = Lload;
         Rload1 = Rload;
-        U1     = Us;
-        V1     = Vs;
-        pvals  = zeros(size(ccs));
+        pvals  = zeros(1,K);
         Lcnt   = zeros(size(Lload));
         Rcnt   = zeros(size(Rload));
     end
@@ -308,7 +380,7 @@ for p = 1:numPerm
 
     % Increment counters for the p-values of the loadings
     if strcmpi(numLoadFWER,'auto')
-        for k = 1:numel(ccs)
+        for k = 1:K
             idx = 1:k;
             Lcnt(:,k) = Lcnt(:,k) + (max(max(Lload(:,idx),[],1),[],2) >= Lload1(:,k));
             Rcnt(:,k) = Rcnt(:,k) + (max(max(Rload(:,idx),[],1),[],2) >= Rload1(:,k));
@@ -322,7 +394,7 @@ for p = 1:numPerm
         Rcnt = Rcnt + (Rload >= Rload1);
     end
 end
-if numPerm > 1
+if numPerm > 1 && ~quiet
     fprintf('Time per permutation: %g\n', toc/numPerm);
 end
 
@@ -344,6 +416,8 @@ A = pinv(LY')*extrasY.Aqp;
 B = pinv(LX')*extrasX.Bqp;
 U = bsxfun(@rdivide,QzQzY,extrasY.glm_std_res)*A;
 V = bsxfun(@rdivide,QwQwX,extrasX.glm_std_res)*B;
+Arot = pinv(LY')*Arot;
+Brot = pinv(LX')*Brot;
 
 % Reorder the components to follow the references, if requested,
 % using the same matching as the sign alignment (in intraperm)
@@ -360,6 +434,8 @@ if orderByRef
     pLoadX = pLoadX(:,ord);
     extrasY.Aqp = extrasY.Aqp(:,ord);
     extrasX.Bqp = extrasX.Bqp(:,ord);
+    Arot(:,1:K) = Arot(:,ord);
+    Brot(:,1:K) = Brot(:,ord);
 end
 
 % Pack outputs
@@ -369,6 +445,8 @@ result.A      = A;
 result.B      = B;
 result.U      = U;
 result.V      = V;
+result.Arot   = Arot;
+result.Brot   = Brot;
 result.pLoadY = pLoadY;
 result.pLoadX = pLoadX;
 result.Qz     = Qz;
@@ -390,6 +468,7 @@ opts.selMatrix    = [];
 opts.Ref          = {};
 opts.refMode      = 'align';
 opts.orderByRef   = false;
+opts.quiet        = false;
 names = fieldnames(opts);
 if ~isempty(args) && isstruct(args{1})
     given = args{1};
@@ -440,21 +519,23 @@ end
 end
 
 % =================================================================
-function [Yqp,LY,extras] = pcaside(Y,Z,numPCs,normalize,Sel,nRef,side,argname)
+function [Yqp,LY,extras] = pcaside(Y,Z,numPCs,normalize,Sel,nRef,side,argname,Q)
 % Residualise one side against its nuisance and reduce it with PCA,
 % keeping the number of components requested by numPCs ([] for all,
 % 0 for Wachter, a fraction for variance explained, or an integer),
 % but never fewer than nRef, the number of references.
+% Q is passed to palm_pca: [] to compute the semi-orthogonal matrix,
+% or a matrix to reuse one already computed.
 if numPCs == 0
-    [Yqp,LY,~,extras] = palm_pca(Y,0,Z,normalize,Sel);
+    [Yqp,LY,~,extras] = palm_pca(Y,0,Z,normalize,Sel,Q);
     nComp = size(Yqp,2);
     if nComp >= nRef
         return
     end
     % Too few: redo with all components, so more can be kept below
-    [Yqp,LY,~,extras] = palm_pca(Y,rank(Y),Z,normalize,Sel);
+    [Yqp,LY,~,extras] = palm_pca(Y,rank(Y),Z,normalize,Sel,Q);
 else
-    [Yqp,LY,~,extras] = palm_pca(Y,rank(Y),Z,normalize,Sel);
+    [Yqp,LY,~,extras] = palm_pca(Y,rank(Y),Z,normalize,Sel,Q);
     if isempty(numPCs)
         nComp = size(Yqp,2);
     elseif numPCs >= 1
@@ -536,13 +617,16 @@ refidx = srcref(idxU);
 end
 
 % =================================================================
-function [cc,A,B,U,V] = intraperm(Y,X,dfY,dfX,method,K,Uref,Vref,guide)
+function [cc,A,B,U,V,Arot,Brot] = intraperm(Y,X,dfY,dfX,method,K,Uref,Vref,guide)
 % This is the main function, that calls ccaica, cumulatively do the
 % products for the coefficients such that they can be applied to the
 % original data to produce canonical post-ICA variables, diagonalises
 % via permutation of rows and columns the correlation matrix, sort
 % them in descending order, and flips signs to make sure all
 % correlations are positive.
+% Arot and Brot are the full (square) rotations, in the same order:
+% their first K columns are A and B, the remaining ones span the rest
+% of the space of Y and X.
 Yk = Y;
 Xk = X;
 % References guide the ICA only if guide is true (refMode 'guide', with an
@@ -563,7 +647,6 @@ Vrefk  = Vrefeff;
 Urem   = zeros(size(Y,1),0); % canonical variables extracted so far
 Vrem   = zeros(size(X,1),0);
 for k = 1:K
-    fprintf('%d ',k)
     if strcmp(method,'cca')
         [~,Ak,Bk] = cca(Yk,Xk,dfY,dfX);
         refk = 0;
@@ -619,7 +702,6 @@ for k = 1:K
         Vrefk(:,done)  = [];
     end
 end
-fprintf('\n');
 Uks = Y*Aks;
 Vks = X*Bks;
 [cc,idxU,idxV,signflip] = todiag(bcorr(Uks,Vks));
@@ -642,6 +724,10 @@ if ~isempty(Uref)
     U = U*S;
     V = V*S;
 end
+Arot = Aks(:,idxU);
+Brot = Bks(:,idxV);
+Arot(:,1:K) = A;
+Brot(:,1:K) = B;
 end
 
 % =================================================================
