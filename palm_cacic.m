@@ -14,9 +14,11 @@ function result = palm_cacic(Y,X,Z,W,varargin)
 % palm_cacic(Y,X,Z,W,method='stack',numPerm=1000).
 %
 % Options:
-%   method       : 'cca' for CCA, or 'stack' or 'sum' for CCA+ICA
-%                  ('cca+ica', 'ccaica' and 'ica' are the same as
-%                  'stack'). Default: 'cca'
+%   method       : 'cca' for CCA, or 'stack', 'sum' or 'separate' for
+%                  CCA+ICA ('cca+ica', 'ccaica' and 'ica' are the same as
+%                  'stack'). With 'separate', the ICA is done separately
+%                  for the left and right canonical variables, and the
+%                  resulting components are then paired. Default: 'cca'
 %   numPCs       : Number of PCA components to retain, for both sides,
 %                  or {numPCsY,numPCsX} to set each side separately.
 %                  Integers >= 1 are the number of PCs.
@@ -168,8 +170,8 @@ elseif iscell(opts.Ref) && numel(opts.Ref) == 2
 else
     error('Ref must be a cell array {Uref,Vref}.');
 end
-if ~any(strcmp(method,{'cca','sum','stack','ica','cca+ica','ccaica'}))
-    error('Unknown method: ''%s''. Use ''cca'', ''stack'' or ''sum''.',method);
+if ~any(strcmp(method,{'cca','sum','stack','separate','ica','cca+ica','ccaica'}))
+    error('Unknown method: ''%s''. Use ''cca'', ''stack'', ''sum'' or ''separate''.',method);
 end
 isbadnumpcs = @(n) ~isempty(n) && (~isscalar(n) || ~isreal(n) || ~isfinite(n) || n < 0 || (n >= 1 && n ~= round(n)));
 if isbadnumpcs(numPCsY) || isbadnumpcs(numPCsX)
@@ -352,21 +354,17 @@ for p = 1:numPerm
         if ~quiet
             fprintf('%d ',k);
         end
-        if strcmp(method,'cca')
-            [ccs,Aps,Bps] = cca(QzYrotP(:,k:end),QwXrotP(:,k:end),NnewY,NnewX);
+        if guide
+            Urefk = Uref(:,refcomp >= k);
+            Vrefk = Vref(:,refcomp >= k);
         else
-            if guide
-                Urefk = Uref(:,refcomp >= k);
-                Vrefk = Vref(:,refcomp >= k);
-            else
-                Urefk = [];
-                Vrefk = [];
-            end
-            % Restore the RNG state after the ICA (see above)
-            rngstate = rng;
-            [ccs,Aps,Bps] = intraperm(QzYrotP(:,k:end),QwXrotP(:,k:end),NnewY,NnewX,method,K-k+1,Urefk,Vrefk,~isempty(Urefk));
-            rng(rngstate);
+            Urefk = [];
+            Vrefk = [];
         end
+        % Restore the RNG state after the ICA (see above)
+        rngstate = rng;
+        [ccs,Aps,Bps] = intraperm(QzYrotP(:,k:end),QwXrotP(:,k:end),NnewY,NnewX,method,K-k+1,Urefk,Vrefk,~isempty(Urefk));
+        rng(rngstate);
         Tk    = wilks(ccs); % test statistic
         Ts(k) = Tk(1);
         Uperm(:,k) = QzYrot(:,k:end)*Aps(:,1);
@@ -612,8 +610,10 @@ function [cc,A,B,U,V,refidx] = ccaica(Y,X,dfY,dfX,method,Uref,Vref)
 % Given two sets of variables, run an initial CCA, producing left
 % and right canonical variables; these are combined using one of two
 % methods: 'stack' or 'sum'. Then do an ICA, and combine the canonical
-% loadings with the unmixing coefficients. Return unmixing coefficients
-% (A and B) that act on the initial inputs, the separated
+% loadings with the unmixing coefficients. With 'separate', they are not
+% combined: one ICA is done for each side, with its own unmixing.
+% Return unmixing coefficients (A and B) that act on the initial inputs,
+% the separated
 % sources (U and V), and the diagonal of their correlation (cc).
 % Sources and coefficients are sorted such that corr(U,V) has a
 % dominant diagonal. refidx says, for each output column, which
@@ -628,17 +628,34 @@ switch method
         UVmix = vertcat(Umix,Vmix);
         UVref = vertcat(Uref,Vref);
 end
-srcref = zeros(1,size(UVmix,2)); % reference behind each source (0 = none)
-if isempty(Uref) && isempty(Vref)
-    [~,mixUV,~,~] = robustica(UVmix',{'prewhi',false});
+srcref = zeros(1,size(Umix,2)); % reference behind each source (0 = none)
+if strcmp(method,'separate')
+    % One ICA for each side. The two are independent of each other,
+    % so their order and signs are arbitrary; todiag below pairs them.
+    if isempty(Uref) && isempty(Vref)
+        [~,mixU,~,~] = robustica(Umix',{'prewhi',false});
+        [~,mixV,~,~] = robustica(Vmix',{'prewhi',false});
+    else
+        % palm_icaref returns the referenced sources first, in reference order
+        [~,mixU,~] = palm_icaref(Umix',Uref','nIC',size(Umix,2),'nPCA','full');
+        [~,mixV,~] = palm_icaref(Vmix',Vref','nIC',size(Vmix,2),'nPCA','full');
+        srcref(1:size(Uref,2)) = 1:size(Uref,2);
+    end
+    unmixU = inv(mixU');
+    unmixV = inv(mixV');
 else
-    % palm_icaref returns the referenced sources first, in reference order
-    [~,mixUV,~] = palm_icaref(UVmix',UVref','nIC',size(UVmix,2),'nPCA','full');
-    srcref(1:size(Uref,2)) = 1:size(Uref,2);
+    if isempty(Uref) && isempty(Vref)
+        [~,mixUV,~,~] = robustica(UVmix',{'prewhi',false});
+    else
+        % palm_icaref returns the referenced sources first, in reference order
+        [~,mixUV,~] = palm_icaref(UVmix',UVref','nIC',size(UVmix,2),'nPCA','full');
+        srcref(1:size(Uref,2)) = 1:size(Uref,2);
+    end
+    unmixU = inv(mixUV');
+    unmixV = unmixU;
 end
-unmixUV = inv(mixUV');
-A = Amix*unmixUV*sqrt((dfY-1)/dfY); %#ok<MINV>
-B = Bmix*unmixUV*sqrt((dfX-1)/dfX); %#ok<MINV>
+A = Amix*unmixU*sqrt((dfY-1)/dfY);
+B = Bmix*unmixV*sqrt((dfX-1)/dfX);
 U = Y*A;
 V = X*B;
 [cc,idxU,idxV,signflip] = todiag(bcorr(U,V));
