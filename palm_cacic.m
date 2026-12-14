@@ -14,11 +14,20 @@ function result = palm_cacic(Y,X,Z,W,varargin)
 % palm_cacic(Y,X,Z,W,method='stack',numPerm=1000).
 %
 % Options:
-%   method       : 'cca' for CCA, or 'stack', 'sum' or 'separate' for
-%                  CCA+ICA ('cca+ica', 'ccaica' and 'ica' are the same as
-%                  'stack'). With 'separate', the ICA is done separately
-%                  for the left and right canonical variables, and the
-%                  resulting components are then paired. Default: 'cca'
+%   method       : 'cca' for CCA only, or 'stack', 'sum' or 'separate'
+%                  for CCA followed by ICA ('cca+ica', 'ccaica' and 'ica'
+%                  are the same as 'stack'). In all cases, the test is that
+%                  of the CCA, as in Winkler et al. (2020). The ICA is done
+%                  only at the end, once, on the canonical pairs that are
+%                  significant at the level alpha, which it rotates into
+%                  independent components. With 'stack' and 'sum', the left
+%                  and right canonical variables are combined (stacked or
+%                  summed) into a single ICA; with 'separate', the ICA is
+%                  done separately for each side. The resulting components
+%                  are then paired and sorted with todiag. Default: 'cca'
+%   alpha        : Test level: the canonical pairs with FWER-corrected
+%                  p-value <= alpha are subjected to the ICA. Only used with
+%                  the ICA methods. Default: 0.05
 %   numPCs       : Number of PCA components to retain, for both sides,
 %                  or {numPCsY,numPCsX} to set each side separately.
 %                  Integers >= 1 are the number of PCs.
@@ -61,14 +70,11 @@ function result = palm_cacic(Y,X,Z,W,varargin)
 %                  references are used only afterwards to set the signs
 %                  (and the order, with orderByRef) of the components.
 %                  'guide': the references guide the ICA (ICA with reference,
-%                  palm_icaref). After each component is extracted, the
-%                  reference that guided it (if any) is removed, as it has
-%                  found its pair, and the component is regressed out of
-%                  the references still present. A reference is also
-%                  dropped it is fully explained by the components already
-%                  found, or if more references remain than components
-%                  left to extract (then those most like the component
-%                  just found).
+%                  palm_icaref). Only the part of each reference that lies
+%                  in the space of the significant canonical pairs is used.
+%                  If there are more references than significant pairs,
+%                  those best represented in that space are used (with a
+%                  warning).
 %                  With 'cca' there is no ICA to guide, so the references
 %                  are only used as with 'align' ('guide' gives a warning).
 %                  Default: 'align'
@@ -81,7 +87,8 @@ function result = palm_cacic(Y,X,Z,W,varargin)
 %                  unaffected: it is done in correlation order, and all
 %                  outputs (p-values included) are reordered together at
 %                  the end; in such case the p-values need not be strictly
-%                  increasing. Use with caution as this is atypical.
+%                  increasing. The independent components are reordered in
+%                  the same way. Use with caution as this is atypical.
 %                  Default (and recommended): false
 %   quiet        : Suppress the progress messages? Warnings and errors
 %                  are still shown. Default: false
@@ -102,8 +109,9 @@ function result = palm_cacic(Y,X,Z,W,varargin)
 %
 % Output: 
 %   result       : A struct with fields:
-%     pvals      : FWER-corrected p-values of the components (closure).
-%     cc         : Canonical correlations (post-ICA for 'cca+ica').
+%     pvals      : FWER-corrected p-values of the canonical components
+%                  (closure).
+%     cc         : Canonical correlations.
 %     A, B       : Canonical coefficients for the residualised Y and X
 %                  (Ny by K and Nx by K).
 %     U, V       : Canonical variables (N by K each).
@@ -114,16 +122,40 @@ function result = palm_cacic(Y,X,Z,W,varargin)
 %                  Applied to the data, column k:end gives the data with
 %                  the canonical variables 1..k-1 removed, as used in the
 %                  sequential test.
-%     pLoadY, pLoadX : p-values of the loadings, for Y and X.
+%     pLoadY, pLoadX : p-values of the loadings of the canonical
+%                  components, for Y and X.
+%     kSig       : Number of canonical pairs with p-value <= alpha.
+%     ccica      : Correlations of the pairs of independent components
+%                  (1 by kSig). With 'cca', it is empty, as are the next.
+%     Aica, Bica : Coefficients of the independent components for the
+%                  residualised Y and X (Ny by kSig and Nx by kSig).
+%     Uica, Vica : Independent components (N by kSig each).
+%                  These are the same as in extrasY.ica{kSig} and
+%                  extrasX.ica{kSig} (see below).
 %     Qz, Qw     : Semi-orthogonal residualisation matrices.
 %     extrasY, extrasX : Extra PCA/GLM information (includes Aqp/Bqp, which
 %                  are the coefficients in the PCA residualised space).
+%                  They also include ica, a cell array (1 by kSig) with
+%                  the independent components from the ICA of the first k
+%                  canonical pairs, for each k = 1..kSig, i.e., for any
+%                  test level at which only the first k pairs would be
+%                  significant. For Y, ica{k} is a struct with fields
+%                  A (Ny by k), the coefficients for the residualised Y;
+%                  Aqp, likewise in the PCA residualised space; U (N by k),
+%                  the independent components; R (k by k), the rotation of
+%                  the first k canonical variables (in correlation order,
+%                  i.e., before any reordering with orderByRef) that gives
+%                  them; cc, the correlations of the pairs; and load
+%                  (Ny by k), the loadings, i.e., the correlations between
+%                  the residualised Y and the independent components (no
+%                  p-values are computed for these). For X, the fields are
+%                  B, Bqp, V, R, cc and load. With 'cca', ica is empty.
 %
 % _____________________________________
 % Anderson M. Winkler
 % Univ. of Texas Rio Grande Valley
 % Jun/2022 (first version)
-% Nov/2026 (this version)
+% Dec/2026 (this version)
 % http://brainder.org
 
 % - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -151,6 +183,10 @@ method      = lower(char(opts.method));
 numPerm     = opts.numPerm;
 normalize   = opts.normalize;
 numLoadFWER = opts.numLoadFWER;
+alpha       = opts.alpha;
+if ~isscalar(alpha) || ~isreal(alpha) || alpha < 0 || alpha > 1
+    error('alpha must be a number between 0 and 1.');
+end
 orderByRef  = opts.orderByRef;
 quiet       = opts.quiet;
 if ~isscalar(quiet) || ~(islogical(quiet) || isnumeric(quiet))
@@ -275,7 +311,7 @@ end
 
 % Number of CCs. Permuting rows doesn't change rank, so this is the
 % same for every permutation. References don't limit K: they only
-% guide the ICA or align its results, and do not discard components.
+% align the components or guide the ICA, and do not discard any.
 K = min(rank(Qz*Yqp),rank(Qw*Xqp));
 if ~ischar(numLoadFWER) && numLoadFWER > K
     warning('numLoadFWER = %d is larger than the number of canonical components (%d); using %d.',numLoadFWER,K,K);
@@ -291,26 +327,24 @@ end
 QzQzY = Qz*(Qz'*Y);
 QwQwX = Qw*(Qw'*X);
 
-% Initial decomposition, on the unpermuted data. Besides the canonical
-% (post-ICA) coefficients, keep the full rotations that take the data to
-% the canonical axes (all directions, not only the K components), in the
-% same order as the components (descending correlation).
-% The ICA draws random numbers; restore the state afterwards so
-% that these draws don't change which permutations come next.
-if ~quiet
-    fprintf('Initial decomposition\n');
+% Initial CCA, on the unpermuted data, as in Winkler et al. (2020).
+% Besides the canonical coefficients, keep the full rotations that take
+% the data to the canonical axes (all directions, not only the K
+% components), in the same order as the components (descending
+% correlation). If there are references, align the signs with them.
+[cc,extrasY.Aqp,extrasX.Bqp,U1,V1] = cca(Qz*Yqp,Qw*Xqp,NnewY,NnewX);
+if ~isempty(Uref)
+    [~,s] = refmatch(Uref,Vref,U1,V1);
+    S = diag(s);
+    extrasY.Aqp = extrasY.Aqp*S;
+    extrasX.Bqp = extrasX.Bqp*S;
+    U1 = U1*S;
+    V1 = V1*S;
 end
-rngstate = rng;
-[cc,extrasY.Aqp,extrasX.Bqp,U1,V1,Arot,Brot] = intraperm(Qz*Yqp,Qw*Xqp,NnewY,NnewX,method,K,Uref,Vref,guide);
-rng(rngstate);
+Arot   = [extrasY.Aqp null(extrasY.Aqp')];
+Brot   = [extrasX.Bqp null(extrasX.Bqp')];
 QzYrot = Qz*(Yqp*Arot); % column k (k <= K) is the k-th canonical variable
 QwXrot = Qw*(Xqp*Brot);
-
-% With references guiding the ICA, the test of the k-th component uses
-% only the references not matched to the components before it
-if guide
-    refcomp = refmatch(Uref,Vref,U1,V1); % component matched to each reference
-end
 
 % For each permutation
 tic
@@ -338,7 +372,7 @@ for p = 1:numPerm
     % This is the "sequential" way, as in Winkler et al. (2020)
     % For the k-th component, the observed canonical variables 1..k-1
     % are removed (only the columns k:end of the rotated data are kept)
-    % before permuting, then the CCA/CACIC is done on what remains. The
+    % before permuting, then the CCA is done on what remains. The
     % earlier components thus act as nuisance and are not permuted
     % together with the rest; they are only tested anyway if they were
     % significant (step-down). The statistic is Wilks' lambda over all
@@ -354,17 +388,7 @@ for p = 1:numPerm
         if ~quiet
             fprintf('%d ',k);
         end
-        if guide
-            Urefk = Uref(:,refcomp >= k);
-            Vrefk = Vref(:,refcomp >= k);
-        else
-            Urefk = [];
-            Vrefk = [];
-        end
-        % Restore the RNG state after the ICA (see above)
-        rngstate = rng;
-        [ccs,Aps,Bps] = intraperm(QzYrotP(:,k:end),QwXrotP(:,k:end),NnewY,NnewX,method,K-k+1,Urefk,Vrefk,~isempty(Urefk));
-        rng(rngstate);
+        [ccs,Aps,Bps] = cca(QzYrotP(:,k:end),QwXrotP(:,k:end),NnewY,NnewX);
         Tk    = wilks(ccs); % test statistic
         Ts(k) = Tk(1);
         Uperm(:,k) = QzYrot(:,k:end)*Aps(:,1);
@@ -420,6 +444,44 @@ if ~ischar(numLoadFWER) && numLoadFWER
     pLoadX(:,numLoadFWER+1:end) = NaN;
 end
 
+% Number of canonical pairs significant at the level alpha. As the
+% p-values are non-decreasing, these are the first kSig pairs.
+kSig = sum(pvals <= alpha);
+
+% ICA of the significant canonical pairs (not with 'cca'). This is done
+% on the unpermuted data, after the test, so the p-values are those of
+% the CCA. The ICA only rotates the canonical variables within the space
+% of the significant pairs; the independent components are then paired
+% and sorted with todiag, and their signs aligned with the references,
+% if any. It is done for the first k pairs, for each k = 1..kSig, so that
+% the independent components are available for any test level that
+% would make only the first k pairs significant (extrasY.ica{k} and
+% extrasX.ica{k}). With a single pair there is nothing to rotate.
+extrasY.ica = cell(1,0);
+extrasX.ica = cell(1,0);
+if ~strcmp(method,'cca')
+    if guide && nRef > 2 && kSig >= 2
+        warning(['There are %d references; for the ICA of the first k canonical pairs ' ...
+            'with k < %d, only the k references best represented in their space are used.'],nRef,nRef);
+    end
+    if ~quiet && kSig >= 2
+        fprintf('ICA of the first k significant canonical pairs, k = 2..%d\n',kSig);
+    end
+    for k = 1:kSig
+        if k == 1
+            Ru = 1; Rv = 1; cck = cc(1);
+        else
+            [cck,Ru,Rv] = icarot(U1(:,1:k),V1(:,1:k),NnewY,NnewX,method,Uref,Vref,guide);
+        end
+        extrasY.ica{k}.Aqp = extrasY.Aqp(:,1:k)*Ru;
+        extrasX.ica{k}.Bqp = extrasX.Bqp(:,1:k)*Rv;
+        extrasY.ica{k}.R   = Ru;
+        extrasX.ica{k}.R   = Rv;
+        extrasY.ica{k}.cc  = cck;
+        extrasX.ica{k}.cc  = cck;
+    end
+end
+
 % Canonical variables from residualised data after PCA:
 %Uqp = Qz*Yqp*Aqp;
 %Vqp = Qw*Xqp*Bqp;
@@ -431,9 +493,15 @@ U = bsxfun(@rdivide,QzQzY,extrasY.glm_std_res)*A;
 V = bsxfun(@rdivide,QwQwX,extrasX.glm_std_res)*B;
 Arot = pinv(LY')*Arot;
 Brot = pinv(LX')*Brot;
+for k = 1:numel(extrasY.ica)
+    extrasY.ica{k}.A = pinv(LY')*extrasY.ica{k}.Aqp;
+    extrasX.ica{k}.B = pinv(LX')*extrasX.ica{k}.Bqp;
+    extrasY.ica{k}.U = bsxfun(@rdivide,QzQzY,extrasY.glm_std_res)*extrasY.ica{k}.A;
+    extrasX.ica{k}.V = bsxfun(@rdivide,QwQwX,extrasX.glm_std_res)*extrasX.ica{k}.B;
+end
 
 % Reorder the components to follow the references, if requested,
-% using the same matching as the sign alignment (in intraperm)
+% using the same matching as the sign alignment
 if orderByRef
     ord = refmatch(Uref,Vref,U1,V1);       % component matched to each reference
     ord = [ord setdiff(1:K,ord,'stable')]; % the rest, by correlation
@@ -449,6 +517,45 @@ if orderByRef
     extrasX.Bqp = extrasX.Bqp(:,ord);
     Arot(:,1:K) = Arot(:,ord);
     Brot(:,1:K) = Brot(:,ord);
+    % Likewise for the independent components, for each k; there may be
+    % fewer of them than references, so some references have no match
+    for k = 1:numel(extrasY.ica)
+        ord = refmatch(Uref,Vref,Qz*(Yqp*extrasY.ica{k}.Aqp),Qw*(Xqp*extrasX.ica{k}.Bqp));
+        ord = ord(ord > 0);
+        ord = [ord setdiff(1:k,ord,'stable')];
+        extrasY.ica{k}.Aqp = extrasY.ica{k}.Aqp(:,ord);
+        extrasX.ica{k}.Bqp = extrasX.ica{k}.Bqp(:,ord);
+        extrasY.ica{k}.A   = extrasY.ica{k}.A(:,ord);
+        extrasX.ica{k}.B   = extrasX.ica{k}.B(:,ord);
+        extrasY.ica{k}.U   = extrasY.ica{k}.U(:,ord);
+        extrasX.ica{k}.V   = extrasX.ica{k}.V(:,ord);
+        extrasY.ica{k}.R   = extrasY.ica{k}.R(:,ord);
+        extrasX.ica{k}.R   = extrasX.ica{k}.R(:,ord);
+        extrasY.ica{k}.cc  = extrasY.ica{k}.cc(:,ord);
+        extrasX.ica{k}.cc  = extrasX.ica{k}.cc(:,ord);
+    end
+end
+
+% Loadings of the independent components: correlations with the
+% residualised data (after any reordering above)
+for k = 1:numel(extrasY.ica)
+    extrasY.ica{k}.load = bcorr(QzQzY,extrasY.ica{k}.U);
+    extrasX.ica{k}.load = bcorr(QwQwX,extrasX.ica{k}.V);
+end
+
+% The independent components at the test level alpha (k = kSig)
+if isempty(extrasY.ica)
+    ccica = zeros(1,0);
+    Aica  = zeros(size(A,1),0);
+    Bica  = zeros(size(B,1),0);
+    Uica  = zeros(size(U,1),0);
+    Vica  = zeros(size(V,1),0);
+else
+    ccica = extrasY.ica{end}.cc;
+    Aica  = extrasY.ica{end}.A;
+    Bica  = extrasX.ica{end}.B;
+    Uica  = extrasY.ica{end}.U;
+    Vica  = extrasX.ica{end}.V;
 end
 
 % Pack outputs
@@ -462,6 +569,12 @@ result.Arot   = Arot;
 result.Brot   = Brot;
 result.pLoadY = pLoadY;
 result.pLoadX = pLoadX;
+result.kSig   = kSig;
+result.ccica  = ccica;
+result.Aica   = Aica;
+result.Bica   = Bica;
+result.Uica   = Uica;
+result.Vica   = Vica;
 result.Qz     = Qz;
 result.Qw     = Qw;
 result.extrasY  = extrasY;
@@ -477,6 +590,7 @@ opts.numPCs       = [];
 opts.numPerm      = 1;
 opts.normalize    = false;
 opts.numLoadFWER  = 0;
+opts.alpha        = 0.05;
 opts.selMatrix    = [];
 opts.Ref          = {};
 opts.refMode      = 'align';
@@ -606,179 +720,79 @@ V       = X*B;
 end
 
 % =================================================================
-function [cc,A,B,U,V,refidx] = ccaica(Y,X,dfY,dfX,method,Uref,Vref)
-% Given two sets of variables, run an initial CCA, producing left
-% and right canonical variables; these are combined using one of two
-% methods: 'stack' or 'sum'. Then do an ICA, and combine the canonical
-% loadings with the unmixing coefficients. With 'separate', they are not
-% combined: one ICA is done for each side, with its own unmixing.
-% Return unmixing coefficients (A and B) that act on the initial inputs,
-% the separated
-% sources (U and V), and the diagonal of their correlation (cc).
-% Sources and coefficients are sorted such that corr(U,V) has a
-% dominant diagonal. refidx says, for each output column, which
-% reference (column of Uref/Vref) constrained that source, or 0 if
-% the source was unconstrained.
-[~,Amix,Bmix,Umix,Vmix] = cca(Y,X,dfY,dfX);
+function [cc,Ru,Rv] = icarot(Umix,Vmix,dfY,dfX,method,Uref,Vref,guide)
+% Given the left and right canonical variables (Umix and Vmix, N by k
+% each), combine them using one of two methods, 'stack' or 'sum', and
+% do an ICA; with 'separate', they are not combined: one ICA is done for
+% each side, with its own unmixing. Return the rotations (Ru and Rv,
+% k by k) such that Umix*Ru and Vmix*Rv are the separated sources, and
+% the diagonal of their correlation (cc). Sources are sorted such that
+% their correlation has a dominant diagonal. If guide is true, the
+% references guide the ICA (palm_icaref); in any case, they are used at
+% the end to align the signs.
+k = size(Umix,2);
+if guide
+    % Only the part of the references in the space of the canonical
+    % variables can guide their rotation. palm_icaref can't use more
+    % references than there are sources; if there are more, keep those
+    % best represented in this space (the caller warns about it).
+    Urefk = Umix*(Umix\Uref);
+    Vrefk = Vmix*(Vmix\Vref);
+    if size(Uref,2) > k
+        Urefc = bsxfun(@minus,Uref,mean(Uref,1));
+        Vrefc = bsxfun(@minus,Vref,mean(Vref,1));
+        r2    = sum(Urefk.^2,1)./sum(Urefc.^2,1) + sum(Vrefk.^2,1)./sum(Vrefc.^2,1);
+        [~,o] = sort(r2,'descend');
+        Urefk = Urefk(:,o(1:k));
+        Vrefk = Vrefk(:,o(1:k));
+    end
+else
+    Urefk = [];
+    Vrefk = [];
+end
 switch method
     case 'sum'
         UVmix = Umix+Vmix;
-        UVref = Uref+Vref;
+        UVref = Urefk+Vrefk;
     case {'stack','ica','cca+ica','ccaica'}
         UVmix = vertcat(Umix,Vmix);
-        UVref = vertcat(Uref,Vref);
+        UVref = vertcat(Urefk,Vrefk);
 end
-srcref = zeros(1,size(Umix,2)); % reference behind each source (0 = none)
 if strcmp(method,'separate')
     % One ICA for each side. The two are independent of each other,
     % so their order and signs are arbitrary; todiag below pairs them.
-    if isempty(Uref) && isempty(Vref)
+    if isempty(Urefk)
         [~,mixU,~,~] = robustica(Umix',{'prewhi',false});
         [~,mixV,~,~] = robustica(Vmix',{'prewhi',false});
     else
         % palm_icaref returns the referenced sources first, in reference order
-        [~,mixU,~] = palm_icaref(Umix',Uref','nIC',size(Umix,2),'nPCA','full');
-        [~,mixV,~] = palm_icaref(Vmix',Vref','nIC',size(Vmix,2),'nPCA','full');
-        srcref(1:size(Uref,2)) = 1:size(Uref,2);
+        [~,mixU,~] = palm_icaref(Umix',Urefk','nIC',k,'nPCA','full');
+        [~,mixV,~] = palm_icaref(Vmix',Vrefk','nIC',k,'nPCA','full');
     end
-    unmixU = inv(mixU');
-    unmixV = inv(mixV');
+    Ru = inv(mixU');
+    Rv = inv(mixV');
 else
-    if isempty(Uref) && isempty(Vref)
+    if isempty(Urefk)
         [~,mixUV,~,~] = robustica(UVmix',{'prewhi',false});
     else
         % palm_icaref returns the referenced sources first, in reference order
-        [~,mixUV,~] = palm_icaref(UVmix',UVref','nIC',size(UVmix,2),'nPCA','full');
-        srcref(1:size(Uref,2)) = 1:size(Uref,2);
+        [~,mixUV,~] = palm_icaref(UVmix',UVref','nIC',k,'nPCA','full');
     end
-    unmixU = inv(mixUV');
-    unmixV = unmixU;
+    Ru = inv(mixUV');
+    Rv = Ru;
 end
-A = Amix*unmixU*sqrt((dfY-1)/dfY);
-B = Bmix*unmixV*sqrt((dfX-1)/dfX);
-U = Y*A;
-V = X*B;
-[cc,idxU,idxV,signflip] = todiag(bcorr(U,V));
-cc = diag(cc)';
-A = A(:,idxU)*signflip;
-B = B(:,idxV);
-U = U(:,idxU)*signflip;
-V = V(:,idxV);
-refidx = srcref(idxU);
-end
-
-% =================================================================
-function [cc,A,B,U,V,Arot,Brot] = intraperm(Y,X,dfY,dfX,method,K,Uref,Vref,guide)
-% This is the main function, that calls ccaica, cumulatively do the
-% products for the coefficients such that they can be applied to the
-% original data to produce canonical post-ICA variables, diagonalises
-% via permutation of rows and columns the correlation matrix, sort
-% them in descending order, and flips signs to make sure all
-% correlations are positive.
-% Arot and Brot are the full (square) rotations, in the same order:
-% their first K columns are A and B, the remaining ones span the rest
-% of the space of Y and X.
-Yk = Y;
-Xk = X;
-% References guide the ICA only if guide is true (refMode 'guide', with an
-% ICA method); otherwise they are only used at the end, to align signs
-useref = guide;
-if useref
-    % Project the reference to the space spanned by the data such that the
-    % effective reference contains only variance already in the data
-    Urefeff = Y*(Y\Uref);
-    Vrefeff = X*(X\Vref);
-else
-    Urefeff = zeros(size(Y,1),0);
-    Vrefeff = zeros(size(X,1),0);
-end
-active = 1:size(Urefeff,2); % references still looking for their pair
-Urefk  = Urefeff;
-Vrefk  = Vrefeff;
-Urem   = zeros(size(Y,1),0); % canonical variables extracted so far
-Vrem   = zeros(size(X,1),0);
-for k = 1:K
-    if strcmp(method,'cca')
-        [~,Ak,Bk] = cca(Yk,Xk,dfY,dfX);
-        refk = 0;
-    else
-        [~,Ak,Bk,~,~,refidx] = ccaica(Yk,Xk,dfY,dfX,method,Urefk,Vrefk);
-        refk = refidx(1); % reference (among the active ones) behind the kept pair, or 0
-    end
-    uk   = Yk*Ak(:,1); % the pair kept at this step, before deflating
-    vk   = Xk*Bk(:,1);
-    Urem = [Urem uk]; %#ok<AGROW>
-    Vrem = [Vrem vk]; %#ok<AGROW>
-    A    = [Ak null(Ak')];
-    B    = [Bk null(Bk')];
-    if k == 1
-        Aks = A;
-        Bks = B;
-    else
-        Aks(:,k:end) = Aks(:,k:end)*A;
-        Bks(:,k:end) = Bks(:,k:end)*B;
-    end
-    Yk = Yk*A(:,2:end);
-    Xk = Xk*B(:,2:end);
-    if useref && ~isempty(active)
-        % Remove the reference whose pair was found
-        retire = [];
-        if refk > 0
-            retire = refk;
-        end
-        % palm_icaref can't constrain more sources than remain. If more
-        % references remain than pairs left (because unreferenced
-        % pairs were kept earlier), also remove those that the kept
-        % pair resembles most.
-        nleft  = min(size(Yk,2),size(Xk,2));
-        nextra = numel(active) - numel(retire) - nleft;
-        if nextra > 0
-            cand = setdiff(1:numel(active),retire);
-            m    = abs(bcorr(Urefk(:,cand),uk)) + abs(bcorr(Vrefk(:,cand),vk));
-            m(~isfinite(m)) = 0;
-            [~,o]  = sort(m,'descend');
-            retire = [retire cand(o(1:nextra))]; %#ok<AGROW>
-        end
-        active(retire) = [];
-        % Regress what has been extracted so far out of the references
-        % that are still present
-        Urefk = Urefeff(:,active) - Urem*(Urem\Urefeff(:,active));
-        Vrefk = Vrefeff(:,active) - Vrem*(Vrem\Vrefeff(:,active));
-        % A reference that is now (numerically) explained by the
-        % pairs already found has found its pair too: remove it
-        done = sum(Urefk.^2,1) <= 1e-12*sum(Urefeff(:,active).^2,1) | ...
-               sum(Vrefk.^2,1) <= 1e-12*sum(Vrefeff(:,active).^2,1);
-        active(done)   = [];
-        Urefk(:,done)  = [];
-        Vrefk(:,done)  = [];
-    end
-end
-Uks = Y*Aks;
-Vks = X*Bks;
-[cc,idxU,idxV,signflip] = todiag(bcorr(Uks,Vks));
-if isvector(cc)
-    cc = cc(1);
-else
-    cc = diag(cc)';
-end
-cc = cc(1:min(K,numel(cc))); % only the K components actually estimated
-A = Aks(:,idxU(1:K))*signflip(1:K,1:K);
-B = Bks(:,idxV(1:K));
-U = Uks(:,idxU(1:K))*signflip(1:K,1:K);
-V = Vks(:,idxV(1:K));
+Ru = Ru*sqrt((dfY-1)/dfY);
+Rv = Rv*sqrt((dfX-1)/dfX);
+[cc,idxU,idxV,signflip] = todiag(bcorr(Umix*Ru,Vmix*Rv));
+cc = abs(diag(cc))'; % todiag keeps the signs, which signflip then removes
+Ru = Ru(:,idxU)*signflip;
+Rv = Rv(:,idxV);
 if ~isempty(Uref)
-    % Align signs with the original references
-    [~,s] = refmatch(Uref,Vref,U,V);
-    S = diag(s);
-    A = A*S;
-    B = B*S;
-    U = U*S;
-    V = V*S;
+    % Align signs with the references
+    [~,s] = refmatch(Uref,Vref,Umix*Ru,Vmix*Rv);
+    Ru = Ru*diag(s);
+    Rv = Rv*diag(s);
 end
-Arot = Aks(:,idxU);
-Brot = Bks(:,idxV);
-Arot(:,1:K) = A;
-Brot(:,1:K) = B;
 end
 
 % =================================================================
